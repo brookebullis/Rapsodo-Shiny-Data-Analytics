@@ -1,0 +1,69 @@
+---
+title: "Section Draft: Ethics"
+author: "Brooke Bullis"
+date: "November 10, 2026"
+date-format: long
+format: pdf
+editor: visual
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+## Overview
+
+This project builds a 3D model of projected hits in R Shiny from the Rapsodo hitting data for Pomona-Pitzer softball. Every reading comes from a real athlete I know, so the main ethical questions are privacy, fairness, and how the model gets used. This section explains how I handled each one.
+
+I have two roles here. I am a student trying to complete my capstone for the data science minor and I am also the data analyst for the team. Athletes and coaches share their training data with me because of that second role, so I try to treat the data the way they would expect me to.
+
+## Privacy and consent
+
+The biggest privacy risk is that the data connects performance numbers to named people on a small team. The 2026 roster has 16 players, so a teammate or a coach could recognize an athlete from her numbers even if her name were removed. That risk exists inside the program as well as outside of it.
+
+I got the data through the Rapsodo, through collecting this at practices and scrimmages. For the previous years, our other data analysts collected the data before I did. The sessions were recorded for training and not for research, so the athletes had less say in how their data would be used than they would have in a formal study. To make up for that, I only collect and show what the model needs.
+
+The export I work with leaves out profile details like age, height, and weight, along with video recordings of their swings. In my tables, figures, and app, I replace names with IDs like "Player 07." The IDs come from a shuffle with a fixed seed, so each player keeps the same ID every time I run the code. Session titles and the live on live sheets sometimes list teammates by name, so I treat those names the same way. The app hides names by default and only shows them when a user ticks a box, and it tells users to keep the app on their own computer.
+
+IDs lower the risk, but they don't remove it. A coach who knows which hitter is left-handed, or who hits the ball the hardest, could probably figure out whose ID is whose. So I only show an individual athlete's results under her ID, and I don't draw conclusions about any one athlete's ability.
+
+## Data ownership, storage, and sharing
+
+Kwon (2025) looks at who owns athlete tracking data and where the legal protections fall short. This article resonated with me in making me question how that happens here. I treat the data as belonging to the Pomona-Pitzer softball program and to the athletes who generated it. I only keep a working copy for this project, and Rapsodo holds the original records on its cloud platform under the team's account.
+
+My working copy of the full export has player names next to performance data. It sits in a folder that is listed in `.gitignore`, so it stays out of my GitHub repository.
+
+The Shiny app reads the full export, which is why it asks users to keep it on their own computer. I won't publish the app online with that file. Any public version would use only player IDs or summary numbers, with no names and no raw export.
+
+## Fairness and limits of the model
+
+The model projects where a batted ball is likely to go, and it can only reflect the players, bats, and conditions that are in the data. All of it comes from one college program, so the results may not hold for other teams, other levels, or future seasons. I use the model to describe this team, and I don't claim it applies anywhere else.
+
+Some features of the data could make the model fit certain athletes better than others. Hitters with only a few sessions or tracked swings get noisier projections than hitters with many, so their results are less certain. A player who hits in a less common way, such as a slap hitter, may be modeled poorly if there are few swings like hers in the data. Rapsodo readings can also be missing or wrong, and a bad reading can affect some athletes more than others.
+
+A projection is also different from an outcome. Fielders, weather, and the field layout can change what happens to a batted ball, and the tracking data doesn't measure any of these. Therefore, I will present every projection as an estimate and never as a fact about a player.
+
+## Appropriate use
+
+The model is meant to start conversations about swing development, and it shouldn't decide who plays. It uses a few measured numbers and leaves out a lot of what makes a hitter valuable, like plate discipline, defense, speed, and leadership. If a coach used it to rank players or set a lineup, it would be doing a job it wasn't built for.
+
+I ask anyone who uses this work to follow four practices:
+
+1.  Treat a projection as one input to a conversation with the athlete, and never as the only reason for a decision about playing time or a roster spot.
+2.  Show each athlete her own results first, and explain what they mean and how uncertain they are.
+3.  Let any athlete ask to have her data removed from the model and the app.
+4.  Keep the focus on how a swing can improve, since a number with no context can discourage an athlete or push her to chase it.
+
+Tracking can feel like being watched, so I want athletes to see this as information that belongs to them and helps them. I don't want it to feel like a test.
+
+## Transparency and data quality
+
+The 3D paths will be calculated instead of measured (which it will say in the notes). Rapsodo gives the exit velocity, launch angle, and exit direction, and I fill in the flight with a physics model that uses gravity and air drag. I will fit the drag setting so the projected distances match Rapsodo's reported distances on average. That means the setting also absorbs things the model leaves out, such as lift from spin, and very high pop-ups fit the worst.
+
+I will explain my cleaning choices so a reader can check them. Swings missing exit velocity, launch angle, direction, or distance will be dropped. Readings that look wrong, such as an exit velocity above 95 mph or a distance of 5 feet or less, will be flagged as questionable, and the app will leave them out by default unless a user chooses to show them. Ground balls will be left out because the model has no bounces or rolling, and the app tells users this. The 2026 hits come only from live on live sessions, so they can't be compared directly with the earlier practice swings.
+
+The app also has a model check tab that compares my projected distances with the distances Rapsodo reported, so a reader can see how far off the projections are.
+
+## Reference
+
+Kwon, J. W. (2025). Athlete data sovereignty: addressing the legal and policy gaps in sports technology. *Frontiers in Sports and Active Living.* https://www.frontiersin.org/journals/sports-and-active-living/articles/10.3389/fspor.2025.1742484/full

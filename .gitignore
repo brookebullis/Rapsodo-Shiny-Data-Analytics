@@ -1,0 +1,7 @@
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+data_archive_not_for_github/
+raw_data/
+processed_data/

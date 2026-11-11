@@ -1,0 +1,277 @@
+---
+title: "Section Draft: Data Description"
+author: "Brooke Bullis"
+date: "October 13, 2026"
+date-format: long
+format: pdf
+editor: visual
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r setup}
+library(tidyverse)
+library(knitr)
+
+# file paths (these start from the project folder)
+rapsodo_file <- "fall2025_model/rapsodo_fall2025/rapsodo_sessions_sep2025_oct2026.csv"
+pitcher_file <- "fall2025_model/model_dataset/pitcher_game_panel.csv"
+hitter_file  <- "fall2025_model/model_dataset/hitter_game_panel.csv"
+games_file   <- "fall2025_model/sagehens_2026/team_gamelog_batting_2026.csv"
+bat_log_file <- "fall2025_model/sagehens_2026/player_gamelog_batting_2026.csv"
+bat_tot_file <- "fall2025_model/sagehens_2026/batting_season_totals.csv"
+pit_log_file <- "fall2025_model/sagehens_2026/player_gamelog_pitching_2026.csv"
+pit_tot_file <- "fall2025_model/sagehens_2026/pitching_season_totals.csv"
+
+# crosswalk from the Sagehens name to the name typed into Rapsodo
+# The crosswalk lists each player's real name, so its rows are left out of this public copy.
+crosswalk <- tribble(
+  ~player,              ~rapsodo_name
+)
+norm_name <- function(x) str_squish(str_to_lower(x))
+
+# Player names are replaced with IDs in this document. The order is shuffled
+# with a fixed seed, so the same player gets the same ID in every table.
+set.seed(190)
+ids <- crosswalk |>
+  mutate(player_id = sprintf("Player %02d", sample(n())),
+         match_key = norm_name(rapsodo_name))
+
+# load the data
+sessions <- read_csv(rapsodo_file) |>
+  mutate(match_key = norm_name(player)) |>
+  inner_join(select(ids, match_key, player_id), by = "match_key")
+
+pitcher_panel <- read_csv(pitcher_file) |>
+  left_join(select(ids, player, player_id), by = "player")
+
+hitter_panel <- read_csv(hitter_file) |>
+  left_join(select(ids, player, player_id), by = "player")
+
+team_games <- read_csv(games_file) |>
+  mutate(date = mdy(date))
+
+# numbers used in the text
+fmt_md   <- function(d) paste(month(d, label = TRUE, abbr = FALSE), day(d))
+fmt_full <- function(d) paste0(fmt_md(d), ", ", year(d))
+rng      <- function(x) paste(min(x), "to", max(x))
+# tables are written as LaTeX so they stay on one page in the PDF
+tbl_fmt  <- if (knitr::is_latex_output()) "latex" else "pipe"
+
+# check that the game logs add up to the season totals on the site
+# Innings pitched are in baseball notation (4.2 = 4 and 2/3), so convert to outs.
+to_outs  <- function(ip) floor(ip) * 3 + round((ip - floor(ip)) * 10)
+all_or_n <- function(k, n) if (k == n) paste("all", n) else paste(k, "of", n)
+
+bat_tot <- read_csv(bat_tot_file) |>
+  select(player, ab, r, h, `2b`, `3b`, hr, rbi)
+bat_log <- read_csv(bat_log_file) |>
+  group_by(player) |>
+  summarise(across(c(ab, r, h, `2b`, `3b`, hr, rbi), sum), .groups = "drop")
+bat_match_text <- all_or_n(nrow(semi_join(bat_log, bat_tot, by = names(bat_tot))),
+                           nrow(bat_tot))
+
+pit_tot <- read_csv(pit_tot_file) |>
+  transmute(player, outs = to_outs(ip), h, r, er, bb, so)
+pit_log <- read_csv(pit_log_file) |>
+  group_by(player) |>
+  summarise(outs = sum(to_outs(ip)), across(c(h, r, er, bb, so), sum),
+            .groups = "drop")
+pit_match_text <- all_or_n(nrow(semi_join(pit_log, pit_tot, by = names(pit_tot))),
+                           nrow(pit_tot))
+
+n_roster   <- nrow(crosswalk)
+n_games    <- nrow(team_games)
+wins       <- sum(team_games$w_l == "W")
+losses     <- sum(team_games$w_l == "L")
+first_game <- min(team_games$date)
+last_game  <- max(team_games$date)
+cutoff     <- first_game - 1
+
+pre_sessions <- filter(sessions, in_preseason_window)
+hit_pre      <- filter(pre_sessions, role == "hitter")
+hit_fall     <- filter(hit_pre, in_fall2025_window)
+pitch_fall   <- filter(sessions, role == "pitcher", in_fall2025_window)
+
+n_pre_sessions   <- nrow(pre_sessions)
+pitch_fall_range <- rng(count(pitch_fall, player_id)$n)
+hit_pre_range    <- rng(count(hit_pre, player_id)$n)
+hit_fall_range   <- rng(count(hit_fall, player_id)$n)
+n_hit_fall       <- n_distinct(hit_fall$player_id)
+extra_dates      <- hit_pre |> filter(!in_fall2025_window) |>
+  distinct(date) |> arrange(date) |> pull(date)
+extra_dates_text <- combine_words(fmt_md(extra_dates))
+n_missing        <- sum(is.na(hit_pre$metric1_value) | is.na(hit_pre$metric2_value))
+min_shots        <- min(hit_pre$shots)
+max_shots        <- max(hit_pre$shots)
+
+n_pitchers        <- n_distinct(pitcher_panel$player)
+n_pitcher_games   <- nrow(pitcher_panel)
+n_hitters         <- n_distinct(hitter_panel$player)
+n_hitter_games    <- nrow(hitter_panel)
+n_not_in_hitters  <- n_roster - n_hitters
+n_pitch_and_hit   <- length(intersect(pitcher_panel$player, hitter_panel$player))
+n_pitch_only      <- n_pitchers - n_pitch_and_hit
+n_no_fall         <- n_hitters - n_hit_fall
+n_zero_ab         <- sum(hitter_panel$game_ab == 0)
+ab_by_player      <- hitter_panel |> group_by(player_id) |> summarise(ab = sum(game_ab))
+ab_range          <- rng(ab_by_player$ab)
+n_regulars        <- sum(ab_by_player$ab >= 70)
+reg_share         <- round(100 * mean(hitter_panel$player_id %in% ab_by_player$player_id[ab_by_player$ab >= 70]))
+hit_games_ab      <- filter(hitter_panel, game_ab > 0)
+pct_0or1_hit      <- round(100 * mean(hit_games_ab$game_h <= 1))
+pct_so_3          <- round(100 * mean(pitcher_panel$game_so <= 3))
+apps_range        <- rng(count(pitcher_panel, player_id)$n)
+```
+
+## Overview
+
+This section explains where the data comes from and how I put it together. The predictors come from Rapsodo sessions that were recorded before the first game of the 2026 season, and the outcomes come from the official game logs on sagehens.com. The logs cover all `r n_roster` players on the roster across `r n_games` games, which the team played from `r fmt_md(first_game)` to `r fmt_full(last_game)`. The team finished `r wins`-`r losses`. I also looked at Blast Motion data, but it isn't in the dataset yet, and I explain why at the end of this section.
+
+I built two tables, one for pitchers and one for hitters, since the two groups have different predictors and different outcomes. Each row is a player-game, which means one game that a player pitched or batted in, with that player's preseason numbers attached. @tbl-sources lists the sources.
+
+| Source | What it provides | Role in the project | Time covered |
+|:---|:---|:---|:---|
+| Rapsodo | Session averages for pitching sessions (spin rate and velocity) and hitting sessions (batted-ball distance and exit velocity) | Predictors | September 1, 2025 to February 12, 2026 |
+| Sagehens.com | Official 2026 batting and pitching lines for every game | Outcomes | February 13 to May 2, 2026 (40 games) |
+| Blast Motion | Swing metrics such as bat speed and attack angle | Not in the dataset yet | Season average only |
+
+: Data sources used in this project. {#tbl-sources}
+
+## Rapsodo sessions
+
+Rapsodo tracks every pitch or batted ball in a session, and the team's account on the Rapsodo cloud platform lists each session with its averages. I went through each player's sessions and recorded one row per session. I only looked at the data and never changed anything on the platform. Before the first game there were `r n_pre_sessions` sessions in total. Pitching sessions have an average spin rate (rpm) and an average velocity (mph), and hitting sessions have an average batted-ball distance (feet) and an average exit velocity (mph). The sessions are bullpens, live scrimmage sessions, and batting practices, and whoever ran each session named it, for example "9/5/25 BP" or "1/30 Scrimmage."
+
+Pitchers and hitters use different predictor windows. For pitchers I use fall 2025, from September 1 through December 31, and all `r n_pitchers` of them have `r pitch_fall_range` sessions in that window. Hitters didn't have enough fall sessions. Only `r n_hit_fall` of the `r n_hitters` hitters in the final table have a hitting session in the fall, and each of them has just `r hit_fall_range`. They're all September batting practices. The other `r n_no_fall` have none. Since that is so little data, I extended the hitting window through `r fmt_full(cutoff)`, the day before the first game. The scrimmages on `r extra_dates_text` give every hitter `r hit_pre_range` sessions, which @fig-timeline shows.
+
+No session from `r fmt_full(first_game)` onward is used as a predictor. Those sessions would give the model information from the season it's trying to predict, so the results would look better than they really are.
+
+```{r}
+#| label: fig-timeline
+#| fig-pos: "H"
+#| fig-cap: "Every Rapsodo session before the first game, one dot per session. The dashed line is the first game on February 13, 2026. Pitching predictors use only the blue dots. Hitting predictors use both colors."
+#| fig-width: 6.5
+#| fig-height: 4.6
+
+timeline <- pre_sessions |>
+  mutate(group = if_else(role == "pitcher", "Pitchers", "Hitters"),
+         group = factor(group, levels = c("Pitchers", "Hitters")),
+         window = if_else(in_fall2025_window,
+                          "Fall 2025 (Sep 1 to Dec 31)",
+                          "Jan 1 to Feb 12, 2026"))
+
+ggplot(timeline, aes(x = date, y = player_id, color = window)) +
+  geom_point(size = 1.8, alpha = 0.85) +
+  geom_vline(xintercept = first_game, linetype = "dashed") +
+  facet_grid(group ~ ., scales = "free_y", space = "free_y") +
+  scale_y_discrete(limits = rev) +
+  scale_x_date(limits = c(as.Date("2025-09-01"), as.Date("2026-02-20")),
+               date_breaks = "1 month", date_labels = "%b %Y") +
+  scale_color_manual(values = c("Fall 2025 (Sep 1 to Dec 31)" = "#1b6ca8",
+                                "Jan 1 to Feb 12, 2026" = "#e07b00")) +
+  labs(x = NULL, y = NULL, color = NULL) +
+  theme_minimal(base_size = 9) +
+  theme(legend.position = "bottom",
+        panel.grid.minor = element_blank())
+```
+
+## Sagehens softball game logs
+
+The outcomes come from the 2026 season statistics on sagehens.com. For every game the site lists a batting line for each player (at-bats, hits, runs, doubles, triples, home runs, and RBIs) and a pitching line for each pitcher (innings pitched, hits, runs, earned runs, walks, and strikeouts). I used the game-by-game logs instead of the season totals, since season totals would only give me one row per player, which isn't enough to model. The game logs also let me look at how a player does in a single game. After copying the logs I added up each player's games and compared them with the season totals on the site, and they matched for `r bat_match_text` hitters and `r pit_match_text` pitchers. The site writes innings pitched in baseball notation, where 4.2 means four and two-thirds innings, so I converted innings to outs before doing any math.
+
+## Putting the tables together
+
+The three systems don't share a player ID, so I had to link them by name. Sagehens.com lists players as "Last, First," and Rapsodo uses whatever name someone typed in when the session was created. I wrote a name crosswalk by hand for all `r n_roster` players and matched on lowercase, trimmed names. I made two cleaning decisions along the way. One player has two Rapsodo profiles with the same name, handedness, age, and height, so I treated them as one person and combined their sessions. Rapsodo also lists people who aren't on the 2026 roster, such as a few new pitchers who joined the team this fall, so I left those out.
+
+Each predictor is the average of a player's session averages inside her window, so every session counts once. A session can have as few as `r min_shots` tracked batted balls or as many as `r max_shots`, and they all get the same weight. If a session is missing distance or exit velocity, it gets skipped for that average. That happens for `r n_missing` of the `r nrow(hit_pre)` hitting sessions in the window.
+
+Then I attached each player's predictors to every game she played in. The pitcher-game table has `r n_pitcher_games` rows from `r n_pitchers` pitchers, and the hitter-game table has `r n_hitter_games` rows from `r n_hitters` hitters. Of the `r n_pitchers` pitchers, `r n_pitch_and_hit` also appear in the hitter-game table, and the other `r n_pitch_only` have no hitting sessions in either window, so they're only in the pitcher-game table. I replaced player names with IDs in the tables and figures to protect privacy, and the same ID always refers to the same player. @tbl-pitchers and @tbl-hitters show who is in each table.
+
+```{r}
+#| label: tbl-pitchers
+#| tbl-pos: "H"
+#| tbl-cap: "Pitcher-game table, one row per pitcher. Predictors are fall 2025 averages. Appearances, innings pitched (IP), strikeouts (SO), and earned runs (ER) are 2026 totals."
+
+pitcher_panel |>
+  mutate(outs = floor(game_ip) * 3 + round((game_ip - floor(game_ip)) * 10)) |>
+  group_by(player_id) |>
+  summarise(sessions = first(fall2025_pitch_n_sessions),
+            spin = first(fall2025_pitch_avg_spin_rate),
+            velo = first(fall2025_pitch_avg_velo),
+            apps = n(),
+            outs = sum(outs),
+            so = sum(game_so),
+            er = sum(game_er)) |>
+  mutate(ip = paste0(outs %/% 3, ".", outs %% 3)) |>
+  arrange(player_id) |>
+  select(player_id, sessions, spin, velo, apps, ip, so, er) |>
+  kable(format = tbl_fmt, booktabs = TRUE, linesep = "",
+        col.names = c("Player", "Sessions", "Spin (rpm)", "Velo (mph)",
+                      "Appearances", "IP", "SO", "ER"))
+```
+
+```{r}
+#| label: tbl-hitters
+#| tbl-pos: "H"
+#| tbl-cap: "Hitter-game table, one row per hitter. Predictors are averages from September 1, 2025 through February 12, 2026. Games, at-bats (AB), and hits (H) are 2026 totals."
+
+hitter_panel |>
+  group_by(player_id) |>
+  summarise(sessions = first(preseason_hit_n_sessions),
+            dist = first(preseason_hit_avg_distance),
+            ev = first(preseason_hit_avg_exit_velo),
+            games = n(),
+            ab = sum(game_ab),
+            h = sum(game_h)) |>
+  arrange(desc(ab)) |>
+  kable(format = tbl_fmt, booktabs = TRUE, linesep = "",
+        col.names = c("Player", "Sessions", "Distance (ft)", "Exit velo (mph)",
+                      "Games", "AB", "H"))
+```
+
+## What the data looks like
+
+Both tables are small. The pitcher-game table only has `r n_pitchers` pitchers, and they made `r apps_range` appearances each. In the hitter-game table, a player's total at-bats range from `r ab_range`, and only `r n_regulars` hitters have 70 or more. Those `r n_regulars` regulars make up `r reg_share` percent of the rows. Each player's rows are related to each other, so the games aren't independent.
+
+The outcomes are small whole numbers with a lot of zeros, as @fig-outcomes shows. In `r pct_0or1_hit` percent of the hitter-games with at least one at-bat, the hitter had zero or one hit, and in `r pct_so_3` percent of pitcher appearances the pitcher had three or fewer strikeouts. In the hitter-game table, `r n_zero_ab` of the `r n_hitter_games` rows are games where the player had no at-bat, and I leave those out whenever the outcome is a batting result. This will matter in the analysis section, since the outcomes are counts that are often zero.
+
+```{r}
+#| label: fig-outcomes
+#| fig-pos: "H"
+#| fig-cap: "Hits per game for hitters (games with at least one at-bat) and strikeouts per appearance for pitchers."
+#| fig-width: 6.5
+#| fig-height: 2.8
+
+outcomes <- bind_rows(
+  hitter_panel |> filter(game_ab > 0) |>
+    transmute(panel = "Hitters: hits per game", value = game_h),
+  pitcher_panel |>
+    transmute(panel = "Pitchers: strikeouts per appearance", value = game_so)
+)
+
+ggplot(outcomes, aes(x = value)) +
+  geom_bar(fill = "#1b6ca8") +
+  facet_wrap(~ panel, scales = "free") +
+  scale_x_continuous(breaks = 0:10) +
+  labs(x = NULL, y = "Number of player-games") +
+  theme_minimal(base_size = 9) +
+  theme(panel.grid.minor = element_blank())
+```
+
+## Limitations
+
+The biggest limitation is how little data there is. There are only `r n_pitchers` pitchers and `r n_hitters` hitters from one team in one season, so anything I find might not hold for other teams or other years, and it will be hard to separate what a metric does from what an individual player does. The predictors are thin too. Most players only have a few preseason sessions, some sessions tracked as few as `r min_shots` batted balls, and a session with 2 balls counts the same as a much bigger one when I average. The hitting predictors also mix two different situations, because the September sessions are batting practice and the January and February sessions are live scrimmages.
+
+Rapsodo's readings also have error. Driveline tested Rapsodo 2.0 and found that it read about 79 percent of the pitches thrown in a session, compared with about 62 percent for the original unit. Their movement and location checks compared the new unit with the original one instead of with an outside reference system (Aucoin, 2019). A pitch that the unit doesn't read is missing from the session averages. That test was about baseball pitch tracking, so it doesn't tell me anything direct about batted-ball distance or exit velocity. The device our team uses is also a Rapsodo 2.0, so I'm treating the test as a reminder that Rapsodo readings can be missing or wrong, and the predictors have some measurement error that I can't remove.
+
+The last limitation is that Blast Motion isn't in the dataset. I pulled its swing metrics, like bat speed and attack angle, but the only export I have is one average for the whole season. I can't split that into preseason and in-season, and using it would mix in information from the season I'm trying to predict. I'll leave it out until I can get session-level swing data with dates.
+
+## References
+
+Aucoin, D. (2019, July 30). Validating Rapsodo 2.0: Pitch design made easier. *Driveline Baseball*. <https://www.drivelinebaseball.com/2019/07/validating-rapsodo-2-0-pitch-design-made-easier/>
+
+Pomona-Pitzer Athletics. (2026). *2026 softball statistics* \[Data set\]. <https://sagehens.com/sports/softball/stats/2026>
+
+Rapsodo, Inc. (2026). *Rapsodo Diamond Sports Cloud Platform* \[Team account data, accessed fall 2026\]. <https://cloud.rapsodo.com>
