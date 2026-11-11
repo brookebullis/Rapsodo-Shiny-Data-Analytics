@@ -1,0 +1,110 @@
+---
+title: "Rapsodo Shiny Data Analytics"
+subtitle: "A 3D Model of Projected Hits for Pomona-Pitzer Softball"
+author: "Brooke Bullis"
+date: "November 10, 2026"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+library(tidyverse)
+library(readxl)
+```
+
+```{r data}
+# the Rapsodo export (this pulls dataset from my project folder)
+file <- "data_archive_not_for_github/Rapsodo_softball_sessions_all_players_2026-10-31.xlsx"
+
+swings <- read_excel(file, sheet = "Hitter - Swings")
+live <- read_excel(file, sheet = "Hitter - Live On Live")
+
+# keep only the batted balls
+swings <- filter(swings, `Row type` == "Shot")
+live <- filter(live, `Row type` == "Shot")
+
+# put the two sheets together
+hits <- data.frame(
+  player = str_to_lower(str_squish(c(swings$Player, live$Player))),
+  date = c(as.Date(swings$`Session date`), as.Date(live$`Session date`)),
+  ev = c(as.numeric(swings$`E.Velo`), as.numeric(live$`E.Velo`)),
+  la = c(as.numeric(swings$`L.Angle`), as.numeric(live$`L.Angle`)),
+  direction = c(parse_number(swings$`E.Dir.`), parse_number(live$`E.Dir.`)),
+  dist = c(as.numeric(swings$Distance), as.numeric(live$Distance))
+)
+
+# keep the balls that have all four readings
+hits <- filter(hits, !is.na(ev), !is.na(la), !is.na(direction), !is.na(dist))
+
+# filter out readings that look wrong: exit velocity above 95 mph or a distance of 5 feet or less
+hits$questionable <- hits$ev > 95 | hits$dist <= 5
+
+# numbers used in the text
+n_hits <- format(nrow(hits), big.mark = ",")
+n_hitters <- length(unique(hits$player))
+first_month <- format(min(hits$date), "%B %Y")
+last_month <- format(max(hits$date), "%B %Y")
+n_model <- format(sum(hits$la >= 0 & !hits$questionable), big.mark = ",")
+```
+
+DS190 Data Science Capstone, Pomona College
+
+Faculty advisor: Coach JoAnne Ferguson
+
+Course instructor: Professor Jo Hardin
+
+\newpage
+
+## 1. Introduction
+
+The Pomona-Pitzer softball team uses Rapsodo to track batted balls in practices and live sessions. For each ball, Rapsodo records how fast it came off the bat (exit velocity), how steeply it left the bat (launch angle), which way it went (exit direction), and how far it traveled (distance) (Rapsodo Inc., n.d.). The team's account holds these readings for `r n_hits` batted balls from `r n_hitters` hitters, from `r first_month` through `r last_month`.
+
+These numbers are useful, but a list of readings or a session average is hard to picture. Two hitters can have the same average exit velocity and hit very different balls, since where a ball goes depends on its speed, launch angle, and direction together. This project turns the readings into a 3D model of projected hits, so a hitter or a coach can see where each ball would go.
+
+For each batted ball, I use the exit velocity, launch angle, and exit direction to calculate a flight path that accounts for gravity and air drag, and I draw that path from home plate to where the ball lands. Physics researchers have studied baseball flight in a similar way, working out how far a batted ball travels from how it leaves the bat (Sawicki et al., 2003). I am working to build the model as an interactive app in R with Shiny. A user can pick a hitter, a season, or a type of session, rotate the field in three dimensions, and see the same hits from above on a spray chart.
+
+The flight paths are calculated instead of measured, so the model is only worth using if it is close to what actually happens. My first research question is how closely a simple flight model built from exit velocity, launch angle, and direction can match the distance Rapsodo reports. I fit one air drag setting so my projected distances match Rapsodo's on average, and then I look at where the two disagree. My second question is what the projected hits show about where and how hard Pomona-Pitzer hitters hit the ball, and whether that changes across seasons or session types.
+
+To answer them, I use the batted balls that have all four readings. I leave out readings that look like errors, such as an exit velocity above 95 mph or a distance of 5 feet or less, and balls hit on the ground, since my model has no bounces or rolling. That leaves `r n_model` hits to model. The 2026 hits come only from live on live sessions, so I keep them separate from practice swings when I compare seasons.
+
+There is little published research on collegiate softball hitters. Engelkes et al. (2023) is one of the few studies I found, and it looked at stride mechanics in NCAA Division I hitters. Most of the batted-ball research I found is about baseball (Sawicki et al., 2003). Research on tracking technology also says to be careful with the numbers. Aucoin (2019) found that a Rapsodo pitching unit did not read every pitch, and Morishita and Jinji (2022) found that bat sensor swing angle readings were less accurate at higher swing speeds. This is one of the reasons that I flag questionable readings and compare my model with Rapsodo's own distances.
+
+Every reading comes from a real athlete on a team I work for as the data analyst, so privacy matters a lot here. Kwon (2025) looks at who owns athlete tracking data and where the legal protections fall short, and it made me think about how I store and share this data. In my tables, figures, and app, I replace names with IDs, and the app hides names unless a user ticks a box. I want the model to be used for conversations about swing development, and I don't want it used to decide who plays.
+
+My faculty advisor is Coach JoAnne Ferguson, the Pomona-Pitzer softball coach. The next section explains what Rapsodo measures and what earlier research has done with batted-ball data. After that, I describe the data, discuss the ethics of using tracking data from players on a team I work for, explain how the model and the app work, and finish with what a coach could use it for and where it falls short.
+
+## 2. Contextualization
+
+*This section is in progress. It will explain what Rapsodo measures for hitters, how batted-ball flight has been modeled in earlier work, and what research exists on collegiate softball hitters.*
+
+## 3. Data Description
+
+*This section is in progress. It will describe the Rapsodo export, the hitters and sessions it covers, how I cleaned the readings, and the limits of the data.*
+
+## 4. Ethical Analysis
+
+*This section is written as its own section draft. It covers privacy and consent, who owns the data, fairness and the limits of the model, and appropriate use.*
+
+## 5. Analysis
+
+*This section is in progress. It will explain the flight model, how I fit the drag setting, how closely the projections match Rapsodo's distances, how the Shiny app works, and what the projected hits show about where and how hard hitters hit the ball.*
+
+## 6. Conclusion
+
+*This section is in progress. It will describe what a coach could use the model for, where it falls short, and what more data could add.*
+
+\newpage
+
+## Bibliography
+
+Aucoin, D. (2019, July 30). Validating Rapsodo 2.0: Pitch design made easier. *Driveline Baseball*. <https://www.drivelinebaseball.com/2019/07/validating-rapsodo-2-0-pitch-design-made-easier/>
+
+Engelkes, M., Bordelon, N., Downs-Talmage, J., Fava, A., Lozowski, B., Nebel, A., & Oliver, G. (2023). The relationship between stride mechanics at foot contact and hitting performance in collegiate softball athletes. *International Journal of Exercise Science: Conference Proceedings, 16*(2), Article 45. <https://digitalcommons.wku.edu/ijesab/vol16/iss2/45>
+
+Kwon, J. W. (2025). Athlete data sovereignty: Addressing the legal and policy gaps in sports technology. *Frontiers in Sports and Active Living*. <https://www.frontiersin.org/journals/sports-and-active-living/articles/10.3389/fspor.2025.1742484/full>
+
+Morishita, Y., & Jinji, T. (2022). Accuracy and error trends of commercially available bat swing sensors in baseball. *Sports, 10*(2), 21. <https://www.mdpi.com/2075-4663/10/2/21>
+
+Rapsodo Inc. (n.d.). *Rapsodo baseball and softball tracking technology*. <https://rapsodo.com>
+
+Sawicki, G. S., Hubbard, M., & Stronge, W. J. (2003). How to hit home runs: Optimum baseball bat swing parameters for maximum range trajectories. *American Journal of Physics, 71*(11), 1152-1162. <https://doi.org/10.1119/1.1604384>
