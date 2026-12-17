@@ -1,0 +1,611 @@
+---
+title: "Rapsodo Shiny Data Analytics"
+subtitle: "A 3D Model of Projected Hits for Pomona-Pitzer Softball"
+author: "Brooke Bullis"
+date: "`r gsub(' 0', ' ', format(Sys.Date(), '%B %d, %Y'))`"
+output: pdf_document
+header-includes:
+  - \usepackage{float}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.align = "center", out.width = "85%", fig.pos = "H")
+library(tidyverse)
+library(readxl)
+library(knitr)
+
+# draw the tables as LaTeX tables, so they stay in one piece on a page
+options(knitr.table.format = "latex")
+
+# my project folder has the Rapsodo data and the app picture
+# if this file is saved somewhere else (like my Desktop), R uses the full path to the folder
+project_folder <- "."
+if (!dir.exists("data_archive_not_for_github")) {
+  project_folder <- "/Users/brookebullis/Data Science Capstone - Softball Analytics"
+}
+```
+
+```{r data}
+# the Rapsodo export (this pulls the dataset from my project folder)
+file <- file.path(project_folder, "data_archive_not_for_github",
+                  "Rapsodo_softball_sessions_all_players_2026-10-31.xlsx")
+
+swings <- read_excel(file, sheet = "Hitter - Swings")
+live <- read_excel(file, sheet = "Hitter - Live On Live")
+
+# keep only the batted balls
+swings <- filter(swings, `Row type` == "Shot")
+live <- filter(live, `Row type` == "Shot")
+
+# Rapsodo writes the direction like "28.2°R" or "2.1°L"
+# parse_number() keeps the number, and I make it negative when the ball went left
+direction_text <- c(swings$`E.Dir.`, live$`E.Dir.`)
+direction <- parse_number(direction_text) * ifelse(str_detect(direction_text, "L$"), -1, 1)
+
+# put the two sheets together
+# the outcome label only exists for the live on live sheet, so the swings get NA
+# every session goes in one group called Live, the same way the app does
+hits <- data.frame(
+  player = str_to_lower(str_squish(c(swings$Player, live$Player))),
+  date = c(as.Date(swings$`Session date`), as.Date(live$`Session date`)),
+  session_group = "Live",
+  ev = c(as.numeric(swings$`E.Velo`), as.numeric(live$`E.Velo`)),
+  la = c(as.numeric(swings$`L.Angle`), as.numeric(live$`L.Angle`)),
+  direction = direction,
+  dist = c(as.numeric(swings$Distance), as.numeric(live$Distance)),
+  outcome = c(rep(NA, nrow(swings)), live$Outcome)
+)
+
+# count the rows before cleaning, for the table in the data description
+n_shot_rows <- nrow(hits)
+
+# keep the balls that have all four readings
+hits <- filter(hits, !is.na(ev), !is.na(la), !is.na(direction), !is.na(dist))
+
+# the season each ball was hit in
+hits$year <- as.integer(format(hits$date, "%Y"))
+
+# flag readings that look wrong: an exit velocity above 95 mph or a distance
+# of 5 feet or less
+hits$questionable <- hits$ev > 95 | hits$dist <= 5
+```
+
+```{r numbers_intro}
+# numbers used in the text
+n_hits <- format(nrow(hits), big.mark = ",")
+n_hitters <- length(unique(hits$player))
+first_month <- format(min(hits$date), "%B %Y")
+last_month <- format(max(hits$date), "%B %Y")
+n_model <- format(sum(hits$la >= 0 & !hits$questionable), big.mark = ",")
+```
+
+DS190 Data Science Capstone, Pomona College: Final Write-Up
+
+Faculty advisor: Coach JoAnne Ferguson
+
+Course instructor: Professor Jo Hardin
+
+Shiny app (public demo): <https://brookebullis.shinyapps.io/softball-hit-projection-demo/>
+
+\newpage
+
+## 1. Introduction
+
+The Pomona-Pitzer softball team uses Rapsodo to track batted balls in practices and live sessions. For each pitch, Rapsodo records how fast the ball came off the bat (exit velocity), how steeply it left the bat (launch angle), and which way it went (exit direction) (Rapsodo Inc., n.d.). The export also lists a distance for each ball. The team's account holds these readings for `r n_hits` batted balls from `r n_hitters` hitters, from `r first_month` through `r last_month`.
+
+These numbers are useful, but a list of readings or a session average can be difficult to imagine. Two hitters can have the same average exit velocity, but hit very different balls since where a ball goes depends on its speed, launch angle, and direction together. This project turns the readings into a 3D model of projected hits, so a hitter or a coach can see where each ball would go.
+
+For each batted ball, I use the exit velocity, launch angle, and exit direction to calculate a flight path that accounts for gravity and air drag, and I draw that path from home plate to where the ball lands. Physics researchers have studied baseball flight in a similar way, working out how far a batted ball travels from how it leaves the bat (Sawicki et al., 2003). I built the model as an interactive app in R with Shiny. A user can pick a hitter, a season, or a range of dates, choose a SCIAC softball field, rotate the field in three dimensions, see the same hits from above on a spray chart, and read a report on where a hitter's balls go. A public demo of the app is online at <https://brookebullis.shinyapps.io/softball-hit-projection-demo/>.
+
+The flight paths are calculated instead of measured, so the model is only worth using if it is close to what actually happens. My first research question is how closely a simple flight model built from exit velocity, launch angle, and direction can match the distance in the Rapsodo export. I fit one air drag setting so my projected distances match the distances in the Rapsodo export on average, and then I look at where the two disagree. My second question is what the projected hits show about where and how hard Pomona-Pitzer hitters hit the ball, and whether that changes across seasons.
+
+To answer them, I use the batted balls that have all four readings. I leave out readings that look like errors, such as an exit velocity above 95 mph or a distance of 5 feet or less, and balls hit on the ground, since my model has no bounces or rolling. That leaves `r n_model` hits to model. The 2026 hits come only from the live on live sheet of the export, so I am careful when I compare seasons.
+
+There is little published research on collegiate softball hitters. Engelkes et al. (2023) is one of the few studies I found, and it looked at stride mechanics in NCAA Division I hitters. Most of the batted-ball research I found is about baseball (Sawicki et al., 2003). Research on tracking technology also says to be careful with the numbers. Aucoin (2019) found that a Rapsodo pitching unit did not read every pitch, and Morishita and Jinji (2022) found that bat sensors measured swing angle less accurately than swing speed, and that some of them lost accuracy at higher swing speeds. This is one of the reasons that I flag questionable readings and compare my model with the distances in the Rapsodo export.
+
+Every reading comes from a real athlete on a team I work for as the data analyst, so privacy is crucial. Kwon (2025) looks at who owns athlete tracking data and where the legal protections fall short. This made me think about how I store and share this data. In my tables, figures, and the public app, I replace names with IDs. The copy of the app that I run on my own computer hides names unless a user ticks a box. I want the model to be used for conversations about swing development, but I don't want it used to decide who plays.
+
+My faculty advisor is Coach JoAnne Ferguson, the Pomona-Pitzer softball coach. The next section explains what Rapsodo measures and what earlier research has done with batted-ball data. After that, I describe the data, discuss the ethics of using tracking data from players on a team I work for, explain how the model and the app work, and finish with what a coach could use it for and where it falls short.
+
+## 2. Contextualization
+
+### What Rapsodo measures for hitters
+
+Rapsodo makes the tracking units that the Pomona-Pitzer softball team uses in practices and live sessions. For hitters, the main readings are exit velocity and launch angle. Rapsodo's softball blog calls exit velocity one of the clearest signs of raw power. It says that exit velocity matters most when it is paired with launch angle (Rapsodo Softball, 2025). The same post describes a launch angle of about 10 to 25 degrees as the sweet spot for most athletes, since lower angles lead to ground balls and higher angles lead to easy outs. The export from our team's account also gives each batted ball an exit direction and a distance. The direction is written as degrees left or right of center, such as 28.2 degrees right.
+
+### How batted-ball flight has been modeled
+
+The physics of a batted ball has mostly been worked out for baseball. After a ball leaves the bat, gravity pulls it down, air drag slows it, and spin creates lift. Sawicki et al. (2003) used a physics model of a batted baseball to look for the swing that sends the ball the farthest. Nathan et al. (2006) measured the lift and drag on spinning baseballs by shooting them out of a pitching machine and tracking them with motion capture, and they discuss what their measurements mean for a long fly ball. A trajectory calculator on a baseball physics website also handles softballs, and it follows a batted ball's direction in three dimensions (*Trajectory Calculator*, n.d.).
+
+Softball has less of this work, but Clark et al. (2015) built a flight model for fastpitch softball pitches, and they list the numbers that I also need for a batted softball. A regulation ball is 12 inches around and weighs about 6.5 ounces (0.184 kg), and the air it moves through has a density of about 1.2 kilograms per cubic meter. They use a drag coefficient of about 0.33, which is close to the 0.31 that they attribute to measurements by Alan Nathan. Since a softball is bigger and slower than a baseball, they matched a softball moving at 65 mph to a baseball moving at 85 mph, because the air flows around the two balls in the same way. Their model also includes lift from spin. I use the same ball size and air density, and I leave spin out, so I do not set the drag by hand. I fit it to the distances in the Rapsodo export, which I describe in Section 5.
+
+### Research on softball hitters and tracking technology
+
+There is little published work on collegiate softball hitters. Engelkes et al. (2023) studied stride mechanics in NCAA Division I softball hitters, and they did not find a significant relationship with hitting performance. Most of the batted-ball work that uses data science is about baseball. Koseler and Stephan (2017) review how machine learning has been used in baseball, and an undergraduate class project on Major League Baseball predicts batted ball outcomes from exit velocity and launch angle (*Predicting Batted Ball Outcomes in Major League Baseball*, n.d.). My project is different because it turns exit velocity, launch angle, and direction into a flight path for a softball team, instead of predicting an outcome label.
+
+Tracking numbers also have limits. Aucoin (2019) found that a Rapsodo pitching unit read only about 79 percent of the pitches in a session. Morishita and Jinji (2022) also found that bat sensors measured swing angle less accurately than swing speed, and that some of them lost accuracy at higher swing speeds. I was unable to find a similar test of Rapsodo's hitting readings for softball.
+
+All of this together gives me the physics of a projected flying ball, numbers for a softball and the air, as well as a reminder to be careful with tracking data. I was unable to find a study that uses Rapsodo readings from a softball team to draw projected flight paths, so my project fits somewhere in this gap of research.
+
+## 3. Data Description
+
+```{r numbers_data}
+# the dates covered by each hitting sheet
+swing_dates <- as.Date(swings$`Session date`)
+live_dates <- as.Date(live$`Session date`)
+swing_start <- format(min(swing_dates), "%B %Y")
+swing_end <- format(max(swing_dates), "%B %Y")
+
+# one row for each season
+by_year <- hits %>%
+  group_by(season = year) %>%
+  summarise(count = n(), hitters = n_distinct(player))
+
+# hits for each hitter
+per_hitter <- table(hits$player)
+
+# the hits that go into the model
+model_hits <- hits[hits$la >= 0 & !hits$questionable, ]
+ev_quarters <- round(quantile(model_hits$ev, c(0.25, 0.75)))
+pct_sweet <- round(100 * mean(model_hits$la >= 10 & model_hits$la <= 25))
+
+# rows that are missing readings
+swing_complete <- !is.na(swings$`E.Velo`) & !is.na(swings$`L.Angle`) & !is.na(swings$`E.Dir.`) & !is.na(swings$Distance)
+live_complete <- !is.na(live$`E.Velo`) & !is.na(live$`L.Angle`) & !is.na(live$`E.Dir.`) & !is.na(live$Distance)
+n_swing_missing <- sum(!swing_complete)
+pct_swing_missing <- round(100 * mean(!swing_complete))
+n_live_missing <- sum(!live_complete)
+```
+
+### What is in the data
+
+The data is an export from the softball team's Rapsodo account. I read it through the coach's account on the Rapsodo cloud platform on October 31, 2026, and I copied the session lists into one Excel file. I did not change or delete anything on Rapsodo. This project uses the two hitting sheets in that file.
+
+The first sheet, "Hitter - Swings," has one row for each swing in the team's sessions, and I group all of them together as Live, the same way the app does. Those sessions run from `r swing_start` through `r swing_end`. The second sheet, "Hitter - Live On Live," has one row for each pitch a hitter saw in the live on live sessions of 2026. Since it counts every pitch, it also includes pitches that were taken or missed, and it has an outcome label for each pitch, such as field out, foul ball, double, or home run.
+
+I use the columns in the table below. The platform doesn't print units, but the values make sense as miles per hour, degrees, and feet. My physics model uses those units too.
+
+```{r columns}
+columns <- data.frame(
+  Column = c("E.Velo", "L.Angle", "E.Dir."),
+  `What it is` = c("Exit velocity, how fast the ball came off the bat (mph)",
+                   "Launch angle, how steeply the ball left the bat (degrees)",
+                   "Exit direction, in degrees left or right of center"),
+  check.names = FALSE
+)
+kable(columns, format = "pipe", caption = "The Rapsodo columns that I use")
+```
+
+After cleaning, the data has `r n_hits` batted balls from `r n_hitters` hitters. The table below shows how they are spread across 4 seasons. The number of hitters changes a lot over the seasons, with `r by_year$hitters[1]` hitters in `r by_year$season[1]`, `r by_year$hitters[2]` in `r by_year$season[2]`, `r by_year$hitters[3]` in `r by_year$season[3]`, and `r by_year$hitters[4]` in `r by_year$season[4]`.
+
+```{r season_table}
+kable(by_year, col.names = c("Season", "Hits", "Hitters"),
+      caption = "Batted balls with all four readings, by season", position = "H")
+```
+
+The number of hits for each hitter ranges from `r min(per_hitter)` to `r max(per_hitter)`, with a median of `r median(per_hitter)`. Of the `r length(per_hitter)` hitters, `r sum(per_hitter < 20)` have fewer than 20 hits, so I treat anything about a single hitter as rough. Among the hits that go into the model, the middle half of the exit velocities are between `r ev_quarters[1]` and `r ev_quarters[2]` mph, and `r pct_sweet` percent of the balls left the bat between 10 and 25 degrees, which is the range that Rapsodo's blog calls the sweet spot for most athletes (Rapsodo Softball, 2025).
+
+### How I cleaned it
+
+The code below turns the two sheets into one table of hits. It keeps only the rows marked "Shot," which removes the average row that Rapsodo prints at the top of each session. It makes the direction negative when the ball went left, it keeps the balls that have all four readings, and it marks readings that look wrong.
+
+```{r show_data, ref.label="data", echo=TRUE, eval=FALSE}
+```
+
+I flag a reading as questionable when the exit velocity is above 95 mph or the distance is 5 feet or less. Most flagged readings are also balls hit into the ground. Of the `r sum(hits$questionable)` flagged readings, `r sum(hits$questionable & hits$la < 0)` have a launch angle below 0, and the balls with a distance of 5 feet or less had an average exit velocity of only `r round(mean(hits$ev[hits$dist <= 5]))` mph. The two readings with an exit velocity above 95 mph are far above the rest of the data, and both of those balls traveled `r max(hits$dist[hits$ev > 95])` feet or less, so I treat them as errors.
+
+My physics model has no bounces or rolling, so I also leave out balls hit on the ground, which are the ones with a launch angle below 0. The table below shows how many hits are left after each step. The steps overlap, since most flagged readings are also ground balls.
+
+```{r cleaning_table}
+steps <- data.frame(
+  Step = c("Shot rows in the two hitting sheets",
+           "Rows with all four readings",
+           "Hit on the ground (launch angle below 0)",
+           "Questionable readings",
+           "Questionable readings that are also ground balls",
+           "Hits left for the model"),
+  Count = format(c(n_shot_rows, nrow(hits), sum(hits$la < 0), sum(hits$questionable),
+                   sum(hits$questionable & hits$la < 0), nrow(model_hits)), big.mark = ",")
+)
+kable(steps, align = c("l", "r"), caption = "How many batted balls are left after each cleaning step", position = "H")
+```
+
+### Limits of the data
+
+A lot of the rows in the export have no readings. In the swings sheet, `r format(n_swing_missing, big.mark = ",")` rows (`r pct_swing_missing` percent) are missing at least one of the four readings. Those rows could be swings that missed the ball or balls the unit never picked up, and the export doesn't tell me which. The live on live sheet looks similar, since `r n_live_missing` of its `r nrow(live)` pitches have no readings. That makes sense to me, because a pitch that is taken or swung through never produces a batted ball. Aucoin (2019) found a gap like this with a pitching unit too. For my project, it means the hits I use are only the balls that the unit picked up.
+
+The export also doesn't say how the distance for each ball was worked out. It might be a projection from the exit velocity and launch angle. If it is, then my model check later on only tells me how closely my model matches the export, and that is a different question from how close it gets to where the ball really landed. I don't have measured landing spots to compare against.
+
+The number of hitters grows from `r by_year$hitters[1]` in `r by_year$season[1]` to `r by_year$hitters[3]` in `r by_year$season[3]`, and the 2026 hits come only from the live on live sheet. The export doesn't say which way a hitter bats, so I can tell that a ball went left or right of center, but I can't tell whether it was pulled. All of the data is from one college team, so it only describes this program.
+
+## 4. Ethical Analysis
+
+### Overview
+
+This project builds a 3D model of projected hits in R Shiny from the Rapsodo hitting data for Pomona-Pitzer softball. Every reading comes from a real athlete I know, so the main ethical questions are privacy, fairness, and how the model gets used. This section explains how I handled each one.
+
+I have two roles here. I am a student trying to complete my capstone for the data science minor and I am also the data analyst for the team. Athletes and coaches share their training data with me because of that second role, so I try to treat the data the way they would expect me to.
+
+### Privacy and consent
+
+The biggest privacy risk is that the data connects performance numbers to named people on a small team. The data covers `r n_hitters` hitters on one team, so a teammate or a coach could recognize an athlete from her numbers even if her name were removed. That risk exists inside the program as well as outside of it.
+
+I collected the data with the Rapsodo at practices and scrimmages. For the previous years, our other data analysts collected the data before I did. The sessions were recorded for training and not for research, so the athletes had less say in how their data would be used than they would have in a formal study. To make up for that, I only collect and show what the model needs.
+
+The export I work with leaves out profile details like age, height, and weight, along with video recordings of their swings. In my tables, figures, and the public app, I replace names with IDs like "Player 07." The IDs come from a shuffle with a fixed seed, so each player keeps the same ID every time I run the code. Session titles and the live on live sheets sometimes list teammates by name, so I treat those names the same way. The copy of the app that I run on my own computer hides names by default and only shows them when a user ticks a box. The public demo has no names in it at all.
+
+IDs help to lower the risk, but don't completely remove it. A coach who knows which hitter is left-handed, or who hits the ball the hardest, could probably figure out whose ID is whose. So I only show an individual athlete's results under her ID, and I don't draw conclusions about any one athlete's ability.
+
+### Data ownership, storage, and sharing
+
+Kwon (2025) looks at who owns athlete tracking data and where the legal protections fall short. This article resonated with me in making me question how that happens here. I treat the data as belonging to the Pomona-Pitzer softball program and to the athletes who generated it. I only keep a working copy for this project, and Rapsodo holds the original records on its cloud platform under the team's account.
+
+My working copy of the full export has player names next to performance data. It sits in a folder that is listed in `.gitignore`, so it stays out of my GitHub repository.
+
+My own copy of the Shiny app reads the full export, so I run it only on my own computer, and I won't publish that copy online. The public demo of the app uses a copy of the hit data with player IDs in place of names, and it does not include the raw export.
+
+### Fairness and limits of the model
+
+The model projects where a batted ball is likely to go, and it can only reflect the players, bats, and conditions that are in the data. All of it comes from one college program, so the results may not hold for other teams, other levels, or future seasons. I use the model to describe this team, and I don't claim it applies anywhere else.
+
+Some features of the data could make the model fit certain athletes better than others. Hitters with only a few sessions or tracked swings get noisier projections than hitters with many, so their results are less certain. A player who hits in a less common way, such as a slap hitter, may be modeled poorly if there are few swings like hers in the data. Rapsodo readings can also be missing or wrong, and a bad reading can affect some athletes more than others.
+
+A projection is also different from an outcome. Fielders, weather, and the field layout can change what happens to a batted ball, and the tracking data doesn't measure any of these. Therefore, I present every projection as an estimate and never as a fact about a player.
+
+### Appropriate use
+
+The model is meant to start conversations about swing development, and it shouldn't decide who plays. It uses a few measured numbers and leaves out a lot of what makes a hitter valuable, like plate discipline, defense, speed, and leadership. If a coach used it to rank players or set a lineup, it would be doing a job that it was not intended for.
+
+I ask anyone who uses this work to follow four practices:
+
+1.  Treat a projection as one input to a conversation with the athlete, and never as the only reason for a decision about playing time or a roster spot.
+2.  Show each athlete her own results first, and explain what they mean and how uncertain they are.
+3.  Let any athlete ask to have her data removed from the model and the app.
+4.  Keep the focus on how a swing can improve, since a number with no context can discourage an athlete or push her to chase it.
+
+Tracking can feel like being watched, so I want athletes to see this as information that belongs to them and helps them. I don't want it to feel like a test.
+
+### Transparency and data quality
+
+The 3D paths are calculated instead of measured, which is why the app and this write-up call them projections. Rapsodo gives the exit velocity, launch angle, and exit direction, and I fill in the flight with a physics model that uses gravity and air drag. I fit the drag setting so the projected distances match the distances in the Rapsodo export on average. That means the setting also absorbs things the model leaves out, such as lift from spin, and very high pop-ups fit the worst.
+
+I explain my cleaning choices so a reader can check them. I drop swings that are missing exit velocity, launch angle, direction, or distance. I flag readings that look wrong, such as an exit velocity above 95 mph or a distance of 5 feet or less, as questionable, and the app leaves them out by default unless a user chooses to show them. I leave out ground balls because the model has no bounces or rolling, which I explain in Section 3. The 2026 hits come only from the live on live sheet, so they can't be compared directly with the earlier seasons.
+
+Section 5 compares my projected distances with the distances in the Rapsodo export, so a reader can see how far off the projections are.
+
+## 5. Analysis
+
+My first research question is how closely a simple flight model built from exit velocity, launch angle, and direction can match the distance in the Rapsodo export. My second question is what the projected hits show about where and how hard Pomona-Pitzer hitters hit the ball. In this section I build the flight model, set its one unknown number, check it against the export distances, and then look at the projected hits. I finish with the Shiny app.
+
+### The flight model
+
+To draw where a ball goes, I need its path through the air from home plate. I use a simple physics model with two forces, gravity and air drag. Each ball starts 3 feet off the ground, which is about where a hitter makes contact, and the model moves it forward in steps of 0.01 seconds. At each step, gravity pulls the ball's upward speed down and air drag slows the ball. The drag gets bigger as the ball goes faster, so a fast ball loses speed more quickly than a slow one. The model stops when the ball reaches the ground, and the last distance out is where the ball lands.
+
+I took the ball size and the air density from Clark et al. (2015). I use their mass of 0.184 kg, which is about 6.5 ounces. The drag setting, called `drag` in the code, is the one number I don't know ahead of time. It sets how much the air slows the ball.
+
+```{r flight_model, echo=TRUE}
+# the softball and the air
+area <- pi * (0.097 / 2)^2    # the front of the ball, in square meters
+mass <- 0.184                 # the mass of a softball, in kilograms
+
+# this function flies one ball in steps of 0.01 seconds
+# it uses the exit velocity (mph), the launch angle (degrees) and a drag setting
+# it gives back the distance out and the height (in feet) at every step
+fly_one <- function(ev, la, drag) {
+  speed <- ev * 0.44704       # mph to meters per second
+  angle <- la * pi / 180      # degrees to radians
+  vx <- speed * cos(angle)    # speed going out
+  vz <- speed * sin(angle)    # speed going up
+  x <- 0
+  z <- 3 * 0.3048             # the ball starts 3 feet off the ground
+  k <- 0.5 * 1.2 * drag * area / mass
+  dt <- 0.01
+
+  out <- x
+  height <- z
+
+  # keep going until the ball hits the ground
+  while (z > 0) {
+    v <- sqrt(vx^2 + vz^2)
+    vx <- vx - k * v * vx * dt
+    vz <- vz - (9.81 + k * v * vz) * dt
+    x <- x + vx * dt
+    z <- z + vz * dt
+    out <- c(out, x)
+    height <- c(height, max(z, 0))
+  }
+
+  data.frame(out = out / 0.3048, height = height / 0.3048)
+}
+
+# this finds where one ball lands, which is the last distance out
+land <- function(ev, la, drag) {
+  path <- fly_one(ev, la, drag)
+  path$out[nrow(path)]
+}
+
+# this finds where every ball in a table lands
+project_all <- function(d, drag) {
+  landing <- numeric(nrow(d))
+  for (i in 1:nrow(d)) {
+    landing[i] <- land(d$ev[i], d$la[i], drag)
+  }
+  landing
+}
+```
+
+### Setting the drag
+
+I don't have a measured drag value for the balls in this data, so I had the data figure this out instead. I try drag settings from 0.05 to 0.8 and keep the one where my projected distances are closest to the distances in the Rapsodo export on average. I use the average miss and ignore whether a miss is long or short, so the long misses and the short misses can't cancel each other out. I set the drag using balls hit between 10 and 60 degrees, after leaving out the questionable readings. Balls hit below 10 degrees reach the ground early, and I can't tell whether the distance in the Rapsodo export for those balls counts the bounces, so I leave them out. Only `r sum(hits$la > 60)` balls were hit above 60 degrees.
+
+```{r fit_drag, echo=TRUE}
+# the balls I use to set the drag: hit between 10 and 60 degrees, with the questionable readings left out
+train <- hits[hits$la >= 10 & hits$la <= 60 & !hits$questionable, ]
+
+# for one drag setting, this finds the average miss (in feet) between
+# my projected distance and the distance in the Rapsodo export
+average_miss <- function(drag) {
+  projected <- project_all(train, drag)
+  mean(abs(projected - train$dist))
+}
+
+# optimize() tries drag settings between 0.05 and 0.8
+# and keeps the one with the smallest average miss
+fit <- optimize(average_miss, c(0.05, 0.8))
+drag <- fit$minimum
+```
+
+The best drag setting is `r round(drag, 3)`. With that setting, the average miss is `r round(fit$objective, 1)` feet across the `r format(nrow(train), big.mark = ",")` balls that I used. This is lower than the drag coefficient of about 0.3 that Clark et al. (2015) use for softballs. I think the reason is lift. A real ball hit with backspin stays in the air longer, and my model has no lift, so it needs less drag to carry the ball as far as the distances in the Rapsodo export. So the drag setting is only the value that makes my model match the distances in the export, and the real drag on a softball may be different.
+
+Now I can project every ball that was hit in the air. The last two lines of the code turn the distance and the exit direction into a spot on the field, with one number for how far the ball went to the side and one for how far it went out from home plate.
+
+```{r project, echo=TRUE}
+# fly every ball hit in the air (a launch angle of 0 or more)
+hits$projected <- NA
+in_air <- hits$la >= 0
+hits$projected[in_air] <- project_all(hits[in_air, ], drag)
+
+# where each ball lands on the field (left is negative)
+hits$side <- hits$projected * sin(hits$direction * pi / 180)
+hits$out <- hits$projected * cos(hits$direction * pi / 180)
+
+# the hits that go into the model
+model_hits <- hits[hits$la >= 0 & !hits$questionable, ]
+```
+
+```{r example_numbers}
+example_angles <- c(10, 25, 40, 55)
+example_land <- numeric(4)
+for (i in 1:4) {
+  example_land[i] <- land(60, example_angles[i], drag)
+}
+```
+
+To see what the model does, the figure below shows four balls hit at 60 mph with different launch angles. The ball hit at `r example_angles[which.max(example_land)]` degrees goes the farthest, at about `r round(max(example_land))` feet. The ball hit at 10 degrees reaches the ground sooner because it never gets very high, and the balls hit at higher angles go up and come down closer to the plate.
+
+```{r example_paths, fig.width=6.5, fig.height=3.6, fig.cap="Side view of four balls hit at 60 mph with different launch angles"}
+example <- data.frame()
+for (angle in example_angles) {
+  path <- fly_one(60, angle, drag)
+  path$launch_angle <- paste(angle, "degrees")
+  example <- rbind(example, path)
+}
+example$launch_angle <- factor(example$launch_angle, levels = paste(example_angles, "degrees"))
+
+ggplot(example, aes(x = out, y = height, color = launch_angle)) +
+  geom_line(linewidth = 1) +
+  labs(x = "Distance out from home plate (feet)", y = "Height (feet)", color = "Launch angle") +
+  theme_minimal()
+```
+
+### How closely do the projections match the export?
+
+To check the model, I compare the projected distance with the distance in the Rapsodo export for the same ball. I use the same balls as before, the ones hit between 10 and 60 degrees after the questionable readings are left out. The code below finds how far off each projection is. A positive number means my projection was longer than the distance in the export.
+
+```{r check_model, echo=TRUE}
+check <- hits[hits$la >= 10 & hits$la <= 60 & !hits$questionable, ]
+check$miss <- check$projected - check$dist
+
+# the numbers I report
+correlation <- cor(check$projected, check$dist)
+average_miss_all <- mean(abs(check$miss))
+median_miss <- median(abs(check$miss))
+average_difference <- mean(check$miss)
+```
+
+```{r check_numbers}
+pct_miss <- round(100 * average_miss_all / mean(check$dist))
+```
+
+The projections follow the distances in the Rapsodo export closely. The correlation is `r round(correlation, 2)`, and the average miss is `r round(average_miss_all, 1)` feet, which is about `r pct_miss` percent of the average distance of `r round(mean(check$dist))` feet. Half of the projections are within `r round(median_miss, 1)` feet of the distance in the export. The average difference between the projections and the export distances is `r round(average_difference, 1)` feet. The figure below shows every ball, and a ball that sits on the red line has the same projected distance and export distance.
+
+```{r check_plot, fig.width=6, fig.height=4.2, fig.cap="Projected distance and the distance in the Rapsodo export, for balls hit between 10 and 60 degrees"}
+ggplot(check, aes(x = dist, y = projected)) +
+  geom_point(alpha = 0.35) +
+  geom_abline(slope = 1, intercept = 0, color = "firebrick") +
+  labs(x = "Distance in the Rapsodo export (feet)", y = "Projected distance (feet)") +
+  theme_minimal()
+```
+
+The average hides some differences between kinds of balls. The tables below break the misses down by launch angle and exit velocity.
+
+```{r miss_tables}
+check$angle_group <- cut(check$la, breaks = c(10, 20, 30, 40, 50, 60), include.lowest = TRUE,
+                         labels = c("10 to 20", "20 to 30", "30 to 40", "40 to 50", "50 to 60"))
+check$speed_group <- cut(check$ev, breaks = c(0, 50, 60, 70, Inf), right = FALSE,
+                         labels = c("Under 50", "50 to 60", "60 to 70", "70 or more"))
+
+by_angle <- check %>%
+  group_by(angle_group) %>%
+  summarise(count = n(), avg_miss = round(mean(abs(miss)), 1), avg_diff = round(mean(miss), 1))
+
+by_speed <- check %>%
+  group_by(speed_group) %>%
+  summarise(count = n(), avg_miss = round(mean(abs(miss)), 1), avg_diff = round(mean(miss), 1))
+```
+
+```{r angle_table}
+kable(by_angle, col.names = c("Launch angle (degrees)", "Hits", "Average miss (feet)", "Projected minus export (feet)"),
+      caption = "Projection misses by launch angle", position = "H")
+```
+
+The model fits best for balls hit between 30 and 40 degrees, and it is farthest off for high pop-ups. For balls hit between 40 and 60 degrees it projects about 15 to 20 feet farther than the distances in the Rapsodo export. I think a high ball spends a long time in the air, where drag matters most, and one drag setting fit to all of the balls can't be right for every angle.
+
+```{r speed_table}
+kable(by_speed, col.names = c("Exit velocity (mph)", "Hits", "Average miss (feet)", "Projected minus export (feet)"),
+      caption = "Projection misses by exit velocity", position = "H")
+```
+
+The model also falls short for the hardest hit balls. For balls at 70 mph or more, the projections are about `r abs(by_speed$avg_diff[4])` feet shorter than the distances in the export on average, and the average miss is the largest of any exit velocity group. Those are the balls a coach may care about most, so I'm careful with the projections for hard hit balls.
+
+I also wanted to know whether the drag setting only works for the balls it was set on. To check, I set it again using only the 2023 to 2025 swings. Then I used that setting on the 2026 balls, which the fit never saw.
+
+```{r holdout, echo=TRUE}
+# split the balls into the earlier swings and the 2026 balls
+early <- check[check$year < 2026, ]
+late <- check[check$year == 2026, ]
+
+# set the drag using only the early balls
+average_miss_early <- function(drag) {
+  projected <- project_all(early, drag)
+  mean(abs(projected - early$dist))
+}
+fit_early <- optimize(average_miss_early, c(0.05, 0.8))
+
+# use that drag setting on the 2026 balls
+projected_late <- project_all(late, fit_early$minimum)
+miss_late <- mean(abs(projected_late - late$dist))
+```
+
+The drag setting from the earlier swings was `r format(round(fit_early$minimum, 3), nsmall = 3)`, and the average miss on the `r nrow(late)` balls from 2026 was `r round(miss_late, 1)` feet. With the setting from all of the balls, the average miss on those same 2026 balls is `r round(mean(abs(late$miss)), 1)` feet. The two are close, so the setting also works for balls it never saw.
+
+All of these checks compare my model with the distance in the Rapsodo export. They don't compare it with a measured landing spot. If the distance in the export is itself a projection, then these results only show that the two projections agree, and they can't show how far the balls really went.
+
+### What the projected hits show
+
+The figure below is a spray chart of every projected hit, viewed from above, with the foul lines, the infield, and an arc at 200 feet. The color shows the exit velocity.
+
+```{r spray_chart, fig.width=6, fig.height=5, fig.cap="Where the model hits are projected to land, viewed from above"}
+model_hits$speed_group <- cut(model_hits$ev, breaks = c(0, 55, 65, Inf), right = FALSE,
+                              labels = c("Under 55 mph", "55 to 65 mph", "65 mph or more"))
+
+# the field lines
+foul_lines <- data.frame(side = c(-177, 0, 177), out = c(177, 0, 177))
+infield <- data.frame(side = c(0, 42.4, 0, -42.4, 0), out = c(0, 42.4, 84.9, 42.4, 0))
+angles <- seq(-pi / 4, pi / 4, length.out = 50)
+arc_200 <- data.frame(side = 200 * sin(angles), out = 200 * cos(angles))
+
+ggplot(model_hits, aes(x = side, y = out, color = speed_group)) +
+  geom_path(data = foul_lines, aes(x = side, y = out), color = "gray40", inherit.aes = FALSE) +
+  geom_path(data = infield, aes(x = side, y = out), color = "gray40", inherit.aes = FALSE) +
+  geom_path(data = arc_200, aes(x = side, y = out), color = "gray70", inherit.aes = FALSE) +
+  geom_point(size = 1.5, alpha = 0.6) +
+  scale_color_manual(values = c("steelblue", "darkorange", "firebrick")) +
+  coord_fixed() +
+  labs(x = "Side to side (feet)", y = "Out from home plate (feet)", color = "Exit velocity") +
+  theme_minimal()
+```
+
+```{r spray_numbers}
+fair <- abs(model_hits$direction) <= 45
+pct_fair <- round(100 * mean(fair))
+pct_right <- round(100 * mean(model_hits$direction[fair] > 0))
+
+# how many of the red balls (65 mph or more) are among the longest hits
+red <- model_hits$speed_group == "65 mph or more"
+pct_red_all <- round(100 * mean(red))
+pct_red_long <- round(100 * mean(red[model_hits$projected > 200]))
+```
+
+About `r pct_fair` percent of the hits went between the foul lines, and the fair balls were close to evenly split, with `r pct_right` percent going to the right of center. The median projected distance was `r round(median(model_hits$projected))` feet. The hardest hit balls, in red, make up `r pct_red_long` percent of the balls projected to go farther than 200 feet, and only `r pct_red_all` percent of all the hits. The export doesn't say which way a hitter bats, so I can't tell whether a ball was pulled or hit to the opposite field.
+
+```{r year_table}
+by_season <- model_hits %>%
+  group_by(season = year) %>%
+  summarise(count = n(),
+            avg_ev = round(mean(ev), 1),
+            avg_la = round(mean(la), 1),
+            avg_distance = round(mean(projected)))
+kable(by_season, col.names = c("Season", "Hits", "Exit velocity (mph)", "Launch angle (degrees)", "Projected distance (feet)"),
+      caption = "Average hit by season, for the hits in the model", position = "H")
+```
+
+The table above shows the same hits by season. The averages move around from year to year, with `r by_season$avg_distance[1]` feet of projected distance in 2023, `r by_season$avg_distance[2]` in 2024, `r by_season$avg_distance[3]` in 2025, and `r by_season$avg_distance[4]` in 2026. I'm careful about reading these as hitters getting better or worse. The number of hitters differs across the seasons, and the 2026 hits come only from the live on live sheet.
+
+The live on live sheet has an outcome label for each pitch in the 2026 sessions, which gives me a way to see whether the projected distances make sense. The table below groups the 2026 hits by outcome.
+
+```{r outcome_table}
+live_hits <- model_hits[model_hits$year == 2026, ]
+live_hits$outcome[is.na(live_hits$outcome)] <- "No label"
+
+by_outcome <- live_hits %>%
+  group_by(outcome) %>%
+  summarise(count = n(),
+            avg_ev = round(mean(ev), 1),
+            avg_la = round(mean(la), 1),
+            avg_distance = round(mean(projected))) %>%
+  arrange(desc(avg_distance))
+kable(by_outcome, col.names = c("Outcome", "Hits", "Exit velocity (mph)", "Launch angle (degrees)", "Projected distance (feet)"),
+      caption = "2026 live on live hits by outcome", position = "H")
+```
+
+The projected distances line up with the outcomes in the order a coach would expect. Home runs travel the farthest, doubles come next, and field outs and foul balls come after that. The counts are small, with only `r by_outcome$count[by_outcome$outcome == "Homerun"]` home runs, so I see this as a check that the model makes sense, and I'm not calling it a result.
+
+### The Shiny app
+
+The 3D model of projected hits is an app that I built in R with Shiny. It cleans the hits the same way that I describe in Section 3, and it flies each ball with the same steps as the `fly_one()` function above. The app's version is called `fly_balls()`, and it flies every ball at once and keeps track of the side to side distance as well as the distance out and the height. It uses the drag setting of `r round(drag, 3)` that I set in this section, and it draws the flight paths in three dimensions with plotly. The figure below shows the main tab. Each line is one ball, from home plate to where it lands, and the color shows the exit velocity. The field is drawn under the paths, with the infield, the warning track, the fence, and dashed rings 100 and 150 feet from home plate. A user can rotate the field and hover over a path to see the exit velocity, launch angle, and projected distance for that ball, and whether it goes over the fence, hits the fence, stays in the field, or goes foul.
+
+```{r app_picture, out.width="88%", fig.cap="The 3D flight paths tab of the public demo of the app, showing 50 projected hits for all hitters"}
+include_graphics(file.path(project_folder, "hit_model_app", "app_screenshot_current.png"))
+```
+
+On the left side of the app, a user can pick a hitter, a season, and a start and end date, set how many flight paths to draw (from 10 to 200, starting at 50), and choose whether to leave out questionable readings (the box starts ticked). The hitters are grouped by how many seasons of data they have, and the app opens on all hitters, all seasons, and all dates. A Field box lets a user pick any of the eight SCIAC softball fields, starting with Pomona-Pitzer's Wig Beach Field, and the fence is drawn at that field's distances to the foul poles and to center field. Chapman, Claremont-Mudd-Scripps, and Redlands give their distances on their athletics websites, and for center field at Redlands I used 220 feet because the website says more than 220. I estimated the other five fields from Google Maps and satellite images, and those distances can be off by about 5 to 10 feet, or by more at Cal Lutheran. A user can also change the camera position in the 3D view (behind home plate, from above, or from the side) and set the fence height, which starts at 5 feet. That height is a guess, so a user should change it to the real height of the fence.
+
+The Session type box has one choice, called Live. I put every hit under it, so every hit is still used and the app shows all of the hits together.
+
+The app has three tabs. The first shows the 3D flight paths. The second is a spray chart that shows the same hits from above on the drawn field, colored by exit velocity, with a black ring around each ball that is projected to go over the fence. The spray chart uses every hit that matches the boxes on the left, while the 3D tab draws a random set of those hits, as many as the slider allows.
+
+The third tab is a player report. A user picks a hitter and a start and end date, and the app splits the field into five directions (the left field line, left field, center field, right field, and the right field line) and two depths. The strips down the foul lines are 10 degrees wide, center field is 24 degrees wide, and left field and right field are in between. Infield is for balls that land less than 100 feet from home plate, and outfield is for balls that land farther out. It colors each zone by the share of the hitter's balls that landed there. A ball that lands outside the foul lines is a foul ball. Foul balls are counted too, so the shares add up to 100 percent. Below the field, the report gives a few sentences about where the balls went, a summary table with the number of balls, the average exit velocity, launch angle, and projected distance, the longest projection, and how many balls go over or hit the fence, and a table of every zone. A user can also tick a box to compare two periods side by side, such as early and late in a season, and the zone table then shows how each share changed in percentage points. The first period starts with every date, and the second period starts with the 2026 season. The export does not say which way a hitter bats, so the zones say left field and right field instead of pull side and opposite field. The report uses its own hitter and date boxes, and it follows the Field, Fence height, Session type, and Leave out questionable readings choices on the left.
+
+The copy of the app that I run on my own computer shows player IDs like "Player 07" in place of names unless a user ticks the box to show them. The public demo at <https://brookebullis.shinyapps.io/softball-hit-projection-demo/> has the same three tabs and the same model. It reads a copy of the hit data that has player IDs and no names, so it has no box for names, and it does not include the raw export. The IDs in the demo come from a different shuffle than the IDs in my own copy, so they do not match from one app to the other. The code for my own copy is in the file `hit_model_app/app.R`. The code for the public demo is in the file `hit_model_app_public/app.R`, next to the data file `demo_hits.csv`, and a user can run the demo by opening that file in RStudio and clicking "Run App."
+
+## 6. Conclusion
+
+I wanted to turn Rapsodo's exit velocity, launch angle, and exit direction readings into a 3D model of projected hits for Pomona-Pitzer softball. A flight model with only gravity and air drag gets close to the distances in the Rapsodo export. Once I set one drag number using the distances in the Rapsodo export, my projected distances had a correlation of `r round(correlation, 2)` with the export distances, and the average miss was `r round(average_miss_all, 1)` feet. The same drag setting worked on the 2026 balls when I fit it only on earlier swings. The model works best for balls hit between 30 and 40 degrees, and it is off the most for high pop-ups and for the hardest hit balls.
+
+The projected hits also make sense when I look at them as a team. Most of the balls landed between the foul lines, and the projected distances went up with the outcome of the pitch in the 2026 live on live sessions, from field outs and foul balls to doubles and home runs. The Shiny app puts these projections in front of a hitter or a coach, who can pick a hitter, a season, or a range of dates, choose a field, rotate the field, look at the same hits from above on a spray chart, and read a player report on where a hitter's balls go.
+
+A coach could use the app to start a conversation about how a hitter's exit velocity and launch angle work together. Two hitters with the same average exit velocity can hit very different balls, and the 3D view makes that easy to see. A coach could also use the player report to compare where a hitter's balls went early in a season with where they went later, including how often they went down the foul lines, stayed in the infield, or went foul. Because the typical miss is about `r round(average_miss_all)` feet, I would use the projected distance to compare balls with each other, and I would treat it as an estimate of how far a ball went. As I wrote in the ethics section, the model is meant for conversations about swing development, and it should not be used to decide who plays.
+
+The model has several limits. It has no spin, wind, or temperature, and it uses one drag setting for every ball, which is why the high pop-ups and the hardest hit balls are off. I check it against the distance in the Rapsodo export instead of a measured landing spot, so I can't say how close it is to where the balls really went. Many rows in the export have no readings, so the hits I model are only the balls that Rapsodo read. Some hitters have only a few hits, and the 2026 hits come only from the live on live sheet. The fence height in the app is a guess, and some of the field distances are my own estimates, so the counts of balls over the fence are rough. All of the data comes from one team, so the results describe this program.
+
+More data could help in a few ways. Another season of live on live sessions would give me more balls that are hit in game-like conditions. The export has a spin reading and a spin direction for most swings that I did not use, and adding them could let the model include lift, so the drag setting would not have to stand in for it. The export also does not say which way each hitter bats, and that would let me tell a pulled ball from a ball hit to the opposite field. The biggest improvement would be to measure where some balls actually land during a few sessions, so that I could check the model against real landing spots instead of against the export distances.
+
+\newpage
+
+## Bibliography
+
+Aucoin, D. (2019, July 30). Validating Rapsodo 2.0: Pitch design made easier. *Driveline Baseball*. <https://www.drivelinebaseball.com/2019/07/validating-rapsodo-2-0-pitch-design-made-easier/>
+
+Clark, J. M., Greer, M. L., & Semon, M. D. (2015). Modeling pitch trajectories in fastpitch softball. *Sports Engineering, 18*(3), 157-164. <https://doi.org/10.1007/s12283-015-0176-4>
+
+Engelkes, M., Bordelon, N., Downs-Talmage, J., Fava, A., Lozowski, B., Nebel, A., & Oliver, G. (2023). The relationship between stride mechanics at foot contact and hitting performance in collegiate softball athletes. *International Journal of Exercise Science: Conference Proceedings, 16*(2), Article 45. <https://digitalcommons.wku.edu/ijesab/vol16/iss2/45>
+
+Koseler, K., & Stephan, M. (2017). Machine learning applications in baseball: A systematic literature review. *Applied Artificial Intelligence*. <https://www.tandfonline.com/doi/full/10.1080/08839514.2018.1442991>
+
+Kwon, J. W. (2025). Athlete data sovereignty: Addressing the legal and policy gaps in sports technology. *Frontiers in Sports and Active Living*. <https://www.frontiersin.org/journals/sports-and-active-living/articles/10.3389/fspor.2025.1742484/full>
+
+Morishita, Y., & Jinji, T. (2022). Accuracy and error trends of commercially available bat swing sensors in baseball. *Sports, 10*(2), 21. <https://www.mdpi.com/2075-4663/10/2/21>
+
+Nathan, A. M., Hopkins, J., Chong, L., & Kaczmarski, H. (2006). *The effect of spin on the flight of a baseball*. arXiv. <https://arxiv.org/abs/physics/0605041>
+
+*Predicting batted ball outcomes in Major League Baseball*. (n.d.). Undergraduate Statistics Class Project Competition, Consortium for the Advancement of Undergraduate Statistics Education. <https://www.causeweb.org/usproc/sites/default/files/usclap/2019-1/Predicting%20Batted%20Ball%20Outcomes%20in%20Major%20League%20Baseball.pdf>
+
+Rapsodo Inc. (n.d.). *Rapsodo baseball and softball tracking technology*. <https://rapsodo.com>
+
+Rapsodo Softball. (2025, October 6). *How to build power hitters with Rapsodo data*. Rapsodo. <https://rapsodo.com/blogs/softball/how-to-build-power-hitters-with-rapsodo-data>
+
+Sawicki, G. S., Hubbard, M., & Stronge, W. J. (2003). How to hit home runs: Optimum baseball bat swing parameters for maximum range trajectories. *American Journal of Physics, 71*(11), 1152-1162. <https://doi.org/10.1119/1.1604384>
+
+*Trajectory calculator*. (n.d.). Baseball physics website. <https://baseball.physics.illinois.edu/trajectory-calculator-new3D.html>
